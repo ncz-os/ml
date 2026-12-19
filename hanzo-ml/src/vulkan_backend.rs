@@ -4423,7 +4423,7 @@ impl VulkanDevice {
             return Ok(None);
         }
         let is_wave64 = self.inner.subgroup_size == 64;
-        if self.inner.subgroup_size != 32 && !is_wave64 {
+        if !matches!(self.inner.subgroup_size, 8 | 16 | 32 | 64) {
             warn_unsupported_subgroup_once(
                 "try_pq2_matvec",
                 self.inner.subgroup_size,
@@ -4743,7 +4743,7 @@ impl VulkanDevice {
         q_offset_override: usize,
     ) -> Result<Option<VulkanStorage>> {
         let is_wave64 = self.inner.subgroup_size == 64;
-        if self.inner.subgroup_size != 32 && !is_wave64 {
+        if !matches!(self.inner.subgroup_size, 8 | 16 | 32 | 64) {
             warn_unsupported_subgroup_once(
                 "try_flash_attn_paged",
                 self.inner.subgroup_size,
@@ -4951,6 +4951,9 @@ impl VulkanDevice {
         match self.inner.subgroup_size {
             64 => Ok(w64),
             32 => Ok(w32),
+            // The canonical artifacts read the plane width at run time (PLANE_DIM), so the
+            // plane-32 build also runs on 16-lane (Mali) and 8-lane (lavapipe) devices.
+            8 | 16 => Ok(w32),
             other => crate::bail!(
                 "vulkan: canonical DSL kernel `{w32}`/`{w64}` requires subgroup_size 32 or 64,                  got {other} (native={}, required_subgroup_size={:?}; driver did not advertise                  VK_EXT_subgroup_size_control COMPUTE support for width 32 or 64)",
                 self.inner.native_subgroup_size,
@@ -7961,7 +7964,9 @@ impl BackendDevice for VulkanDevice {
                     .into_owned();
                 let is_cpu = p.device_type == vk::PhysicalDeviceType::CPU
                     || name.to_lowercase().contains("llvmpipe");
-                if !is_cpu {
+                // Narrow-subgroup tests run on Mesa lavapipe (8 lanes); never set in production.
+                let allow_cpu = std::env::var_os("HANZO_VK_ALLOW_CPU").is_some();
+                if !is_cpu || allow_cpu {
                     gpus.push(pd);
                 }
             }
@@ -8074,7 +8079,7 @@ impl BackendDevice for VulkanDevice {
             let subgroup_size = sg_neg.effective_subgroup_size;
             let required_subgroup_size = sg_neg.required_subgroup_size;
             let require_full_subgroups = sg_neg.require_full_subgroups;
-            if subgroup_size != 32 && subgroup_size != 64 {
+            if !matches!(subgroup_size, 8 | 16 | 32 | 64) {
                 warn_unsupported_subgroup_once(
                     "device_init",
                     subgroup_size,
